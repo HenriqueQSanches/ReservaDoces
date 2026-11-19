@@ -1,17 +1,17 @@
 import { z } from "zod";
 import { exigirAdmin } from "@/lib/admin";
 import { bancoDeDados } from "@/lib/supabase";
-import { esquemaMensagem } from "@/lib/cupons";
+import { esquemaLimite, esquemaMensagem } from "@/lib/cupons";
 
-// Liga ou desliga um cupom (ex.: se vazar), muda a porcentagem ou a mensagem.
+// Liga ou desliga um cupom (ex.: se vazar), muda a mensagem ou quantas vezes ele pode ser usado.
 // Pedidos já pagos guardam o desconto da época.
 const esquema = z
   .object({
     ativo: z.boolean().optional(),
-    percentual: z.number().int().min(1).max(90).optional(),
+    limite_usos: esquemaLimite.optional(),
     mensagem: esquemaMensagem,
   })
-  .refine((d) => d.ativo !== undefined || d.percentual !== undefined || d.mensagem !== undefined);
+  .refine((d) => d.ativo !== undefined || d.limite_usos !== undefined || d.mensagem !== undefined);
 
 export async function POST(request: Request, ctx: RouteContext<"/api/admin/cupons/[codigo]">) {
   const acesso = await exigirAdmin();

@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { descontoDoCupom, valorDaOpcao } from "@/config/campanha";
-import { buscarCupomAtivo } from "@/lib/cupons";
+import { descontoDoCupom, sinalComCupom, valorDaOpcao } from "@/config/campanha";
+import { buscarCupomAtivo, type Cupom } from "@/lib/cupons";
 import { bancoDeDados } from "@/lib/supabase";
 import { criarCobranca, pagamentoConfigurado } from "@/lib/mercadopago";
 
@@ -13,9 +13,13 @@ const esquema = z.object({
 
 export type RespostaPagamento =
   | { ok: true; url: string }
-  | { ok: false; motivo: "nao_encontrado" | "expirado" | "ja_pago" | "cupom_invalido" | "erro" };
+  | { ok: false; motivo: "nao_encontrado" | "expirado" | "ja_pago" | "cupom_invalido" | "cupom_esgotado" | "erro" };
+
+const motivoDoCupom = (motivo: unknown): "cupom_esgotado" | "cupom_invalido" =>
+  motivo === "esgotado" ? "cupom_esgotado" : "cupom_invalido";
 
 // Gera o link de pagamento (sinal, metade ou tudo) para um pedido pendente e manda a cliente para o Mercado Pago.
+// Se o cupom cobre o pedido inteiro, confirma sem pagamento e manda direto para a tela do pedido.
 export async function POST(request: Request, ctx: RouteContext<"/api/pedidos/[numero]/pagamento">) {
   const { numero } = await ctx.params;
   const corpo = esquema.safeParse(await request.json().catch(() => ({})));
@@ -38,28 +42,61 @@ export async function POST(request: Request, ctx: RouteContext<"/api/pedidos/[nu
   if (pedido.status !== "pendente" || new Date(pedido.expira_em) < new Date())
     return resposta({ ok: false, motivo: "expirado" }, 409);
 
-  // Cupom: confere se está ativo e grava no pedido (ou tira, se a cliente removeu)
-  let cupom: { codigo: string; percentual: number } | null = null;
+  // Cupom: confere se está ativo e com uso livre, e grava no pedido junto com o desconto e o sinal
+  // (ou tira, se a cliente removeu). O próprio pedido não conta como uso.
+  let cupom: Cupom | null = null;
   try {
     if (textoCupom) {
-      cupom = await buscarCupomAtivo(textoCupom);
-      if (!cupom) return resposta({ ok: false, motivo: "cupom_invalido" }, 400);
+      const achado = await buscarCupomAtivo(textoCupom, numero);
+      if (!achado.ok) return resposta({ ok: false, motivo: motivoDoCupom(achado.motivo) }, 400);
+      cupom = achado.cupom;
     }
   } catch (e) {
     console.error("pagamento: conferir cupom", e);
     return resposta({ ok: false, motivo: "erro" }, 500);
   }
-  const descontoCentavos = cupom ? descontoDoCupom(pedido.total_centavos, cupom.percentual) : 0;
-  const { error: erroCupom } = await banco
-    .from("pedidos")
-    .update({ cupom_codigo: cupom?.codigo ?? null, desconto_centavos: descontoCentavos })
-    .eq("numero", numero);
-  if (erroCupom) {
-    console.error("pagamento: gravar cupom", erroCupom);
-    return resposta({ ok: false, motivo: "erro" }, 500);
+  const descontoCentavos = descontoDoCupom(pedido.total_centavos, cupom);
+  const sinalCentavos = sinalComCupom(pedido.total_centavos, cupom);
+
+  if (cupom) {
+    // Trava por cupom no banco: duas pessoas nunca pegam o último uso ao mesmo tempo
+    const { data: aplicado, error: erroCupom } = await banco.rpc("aplicar_cupom", {
+      p_numero: numero,
+      p_codigo: cupom.codigo,
+      p_desconto: descontoCentavos,
+      p_sinal: sinalCentavos,
+    });
+    if (erroCupom) {
+      console.error("pagamento: gravar cupom", erroCupom);
+      return resposta({ ok: false, motivo: "erro" }, 500);
+    }
+    if (aplicado !== "ok") return resposta({ ok: false, motivo: motivoDoCupom(aplicado) }, 400);
+  } else {
+    const { error: erroCupom } = await banco
+      .from("pedidos")
+      .update({ cupom_codigo: null, desconto_centavos: 0, sinal_centavos: sinalCentavos })
+      .eq("numero", numero);
+    if (erroCupom) {
+      console.error("pagamento: tirar cupom", erroCupom);
+      return resposta({ ok: false, motivo: "erro" }, 500);
+    }
   }
 
-  const valorCentavos = Math.max(pedido.sinal_centavos, valorDaOpcao(opcao, pedido.total_centavos, descontoCentavos));
+  const valorCentavos = valorDaOpcao(opcao, pedido.total_centavos, cupom);
+
+  // Cupom cobre tudo (100% ou vale maior que o pedido): confirma na hora, sem Mercado Pago
+  if (valorCentavos === 0) {
+    const { data: confirmado, error: erroConfirmar } = await banco.rpc("confirmar_pagamento", {
+      p_numero: numero,
+      p_pagamento_id: "cupom",
+    });
+    if (erroConfirmar || confirmado?.status !== "pago") {
+      console.error("pagamento: confirmar pedido sem valor", erroConfirmar ?? confirmado);
+      return resposta({ ok: false, motivo: "erro" }, 500);
+    }
+    await banco.from("pedidos").update({ pago_centavos: 0 }).eq("numero", numero);
+    return resposta({ ok: true, url: `/pedido/${numero}` }, 200);
+  }
 
   // Sem Mercado Pago configurado, só no desenvolvimento: confirma na hora para testar as telas
   if (!pagamentoConfigurado()) {

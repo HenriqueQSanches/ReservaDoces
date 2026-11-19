@@ -125,6 +125,7 @@ export const nomesOpcoes: Record<OpcaoPagamento, string> = {
 
 // Cupom (Luiz, 10/11/2026): o sinal continua sobre o preço cheio; o desconto sai do valor final.
 // Ex.: R$ 400 com 15% → sinal R$ 120, valor final R$ 340, restante R$ 220.
+// Vale de R$ 250 num pedido de R$ 300 → falta R$ 50, menos que o sinal mínimo: paga os R$ 50 de uma vez.
 export const normalizarCupom = (texto: string) => texto.trim().toUpperCase().replace(/\s+/g, "");
 // "Parabéns, {nome}!" vira "Parabéns, Henrique!": só o primeiro nome, com a inicial maiúscula
 export const primeiroNome = (nome: string) => {
@@ -132,23 +133,49 @@ export const primeiroNome = (nome: string) => {
   return primeiro.charAt(0).toLocaleUpperCase("pt-BR") + primeiro.slice(1).toLocaleLowerCase("pt-BR");
 };
 export const mensagemDoCupom = (mensagem: string, nome: string) => mensagem.replaceAll("{nome}", primeiroNome(nome));
-export const descontoDoCupom = (totalCentavos: number, percentual: number) =>
-  Math.round((totalCentavos * percentual) / 100);
+// Cupom em porcentagem (até 100%) ou em reais (vale), pedido do Luiz em 18/11/2026.
+// Porcentagem: o sinal continua sobre o preço cheio (regra de 10/11). Valor em reais: o sinal é sobre o que falta.
+// Em qualquer caso a cliente nunca paga mais que o valor final; se o cupom cobre tudo, não há pagamento.
+export type RegraCupom = { percentual: number | null; valor_centavos: number | null };
 
-export function valorDaOpcao(opcao: OpcaoPagamento, totalCentavos: number, descontoCentavos = 0) {
-  const sinal = sinalDoPedido(totalCentavos);
-  const final = Math.max(0, totalCentavos - descontoCentavos);
-  if (opcao === "total") return Math.max(sinal, final);
-  if (opcao === "metade") return Math.max(sinal, Math.ceil(final / 2 / 100) * 100);
+export function descontoDoCupom(totalCentavos: number, regra: RegraCupom | null) {
+  if (!regra) return 0;
+  if (regra.valor_centavos != null) return Math.min(totalCentavos, regra.valor_centavos);
+  return Math.min(totalCentavos, Math.round((totalCentavos * (regra.percentual ?? 0)) / 100));
+}
+
+// "15% de desconto" ou "R$ 250,00 de desconto"
+export const descricaoDoCupom = (regra: RegraCupom) =>
+  regra.valor_centavos != null
+    ? `${(regra.valor_centavos / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })} de desconto`
+    : `${regra.percentual}% de desconto`;
+
+// Sinal do pedido com o cupom: 0 quando o cupom cobre tudo, e nunca mais que o valor final
+export function sinalComCupom(totalCentavos: number, regra: RegraCupom | null = null) {
+  const final = totalCentavos - descontoDoCupom(totalCentavos, regra);
+  if (final <= 0) return 0;
+  const base = regra?.valor_centavos != null ? final : totalCentavos;
+  return Math.min(final, sinalDoPedido(base));
+}
+
+export function valorDaOpcao(opcao: OpcaoPagamento, totalCentavos: number, regra: RegraCupom | null = null) {
+  const final = totalCentavos - descontoDoCupom(totalCentavos, regra);
+  const sinal = sinalComCupom(totalCentavos, regra);
+  if (final <= 0) return 0;
+  if (opcao === "total") return final;
+  if (opcao === "metade") return Math.max(sinal, Math.min(final, Math.ceil(final / 2 / 100) * 100));
   return sinal;
 }
 
-// Opções que fazem sentido para o pedido: "Metade" some se não passar do sinal (ex.: uma torta de R$ 125)
-export function opcoesDePagamento(totalCentavos: number, descontoCentavos = 0) {
-  const sinal = sinalDoPedido(totalCentavos);
-  const final = Math.max(0, totalCentavos - descontoCentavos);
+// Opções que fazem sentido para o pedido: "Metade" some se não passar do sinal (ex.: uma torta de R$ 125).
+// Se o sinal já é tudo o que falta, sobra só "Tudo agora"; se o cupom cobre tudo, não há opção (nada a pagar).
+export function opcoesDePagamento(totalCentavos: number, regra: RegraCupom | null = null) {
+  const final = totalCentavos - descontoDoCupom(totalCentavos, regra);
+  const sinal = sinalComCupom(totalCentavos, regra);
+  if (final <= 0) return [];
+  if (sinal >= final) return [{ opcao: "total" as const, centavos: final }];
   return (["sinal", "metade", "total"] as const)
-    .map((opcao) => ({ opcao, centavos: valorDaOpcao(opcao, totalCentavos, descontoCentavos) }))
+    .map((opcao) => ({ opcao, centavos: valorDaOpcao(opcao, totalCentavos, regra) }))
     .filter(
       ({ opcao, centavos }) => opcao === "sinal" || (centavos > sinal && (opcao === "total" || centavos < final)),
     );

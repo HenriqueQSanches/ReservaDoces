@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import {
   campanha,
   descontoDoCupom,
+  descricaoDoCupom,
   grupos,
   mensagemDoCupom,
   nomesOpcoes,
@@ -14,6 +15,7 @@ import {
   opcoesDePagamento,
   produtos,
   type OpcaoPagamento,
+  type RegraCupom,
 } from "@/config/campanha";
 import { Tela, classeBotaoAcao, classeToque } from "@/components/Tela";
 import { useReserva } from "@/lib/reserva";
@@ -31,7 +33,7 @@ export default function Resumo() {
   const [aviso, setAviso] = useState<{ texto: string; link?: string; rotulo?: string } | null>(null);
   // Cupom de desconto: conferido no servidor ao aplicar e de novo na hora de gerar o pagamento
   const [textoCupom, setTextoCupom] = useState("");
-  const [cupom, setCupom] = useState<{ codigo: string; percentual: number; mensagem: string | null } | null>(null);
+  const [cupom, setCupom] = useState<(RegraCupom & { codigo: string; mensagem: string | null }) | null>(null);
   const [conferindoCupom, setConferindoCupom] = useState(false);
   const [erroCupom, setErroCupom] = useState<string | null>(null);
 
@@ -46,12 +48,13 @@ export default function Resumo() {
   const escolhidos = produtos.filter((p) => itens[p.id]);
   const retirada = dados.modalidade === "retirada";
   // Só o sinal, metade ou tudo. Se a opção escolhida sumiu (carrinho mudou), volta para o sinal.
-  // O sinal fica sobre o preço cheio; o desconto do cupom sai do valor final
-  const descontoCentavos = cupom ? descontoDoCupom(totalCentavos, cupom.percentual) : 0;
+  // O desconto do cupom sai do valor final. Se o cupom cobre tudo, não há opção: a reserva é confirmada sem pagar.
+  const descontoCentavos = descontoDoCupom(totalCentavos, cupom);
   const finalCentavos = totalCentavos - descontoCentavos;
-  const opcoes = opcoesDePagamento(totalCentavos, descontoCentavos);
-  const escolhida = opcoes.find((o) => o.opcao === opcao) ?? opcoes[0];
-  const restanteCentavos = Math.max(0, finalCentavos - escolhida.centavos);
+  const opcoes = opcoesDePagamento(totalCentavos, cupom);
+  const escolhida = opcoes.find((o) => o.opcao === opcao) ?? opcoes[0] ?? null;
+  const nadaAPagar = escolhida === null;
+  const restanteCentavos = Math.max(0, finalCentavos - (escolhida?.centavos ?? 0));
 
   async function aplicarCupom(e: React.FormEvent) {
     e.preventDefault();
@@ -63,15 +66,24 @@ export default function Resumo() {
       const r = await fetch("/api/cupons", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ codigo }),
+        body: JSON.stringify({ codigo, pedido }),
       });
       const resposta: RespostaCupom = await r.json();
       if (resposta.ok) {
-        setCupom({ codigo: resposta.codigo, percentual: resposta.percentual, mensagem: resposta.mensagem });
+        setCupom({
+          codigo: resposta.codigo,
+          percentual: resposta.percentual,
+          valor_centavos: resposta.valor_centavos,
+          mensagem: resposta.mensagem,
+        });
         setTextoCupom("");
       } else {
         setErroCupom(
-          resposta.motivo === "erro" ? "Não conseguimos conferir o cupom agora. Tente de novo." : "Cupom inválido ou encerrado.",
+          resposta.motivo === "erro"
+            ? "Não conseguimos conferir o cupom agora. Tente de novo."
+            : resposta.motivo === "esgotado"
+              ? "Esse cupom já foi usado."
+              : "Cupom inválido ou encerrado.",
         );
       }
     } catch {
@@ -121,15 +133,20 @@ export default function Resumo() {
       const p = await fetch(`/api/pedidos/${numero}/pagamento`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ opcao: escolhida.opcao, cupom: cupom?.codigo ?? null }),
+        body: JSON.stringify({ opcao: escolhida?.opcao ?? "total", cupom: cupom?.codigo ?? null }),
       });
       const pagamento: RespostaPagamento = await p.json();
 
       if (!pagamento.ok) {
-        // O cupom foi desligado entre aplicar e pagar: tira o desconto e deixa a cliente decidir
-        if (pagamento.motivo === "cupom_invalido") {
+        // O cupom foi desligado ou usado por outra pessoa entre aplicar e pagar: tira o desconto e deixa a cliente decidir
+        if (pagamento.motivo === "cupom_invalido" || pagamento.motivo === "cupom_esgotado") {
           setCupom(null);
-          setAviso({ texto: "Esse cupom não está mais valendo. Os valores foram atualizados sem o desconto." });
+          setAviso({
+            texto:
+              pagamento.motivo === "cupom_esgotado"
+                ? "Esse cupom já foi usado. Os valores foram atualizados sem o desconto."
+                : "Esse cupom não está mais valendo. Os valores foram atualizados sem o desconto.",
+          });
           setEnviando(false);
           return;
         }
@@ -149,7 +166,9 @@ export default function Resumo() {
         return;
       }
 
-      window.location.assign(pagamento.url);
+      // Pedido de graça volta para a tela do pedido no próprio site; pago vai para o Mercado Pago
+      if (pagamento.url.startsWith("/")) router.push(pagamento.url);
+      else window.location.assign(pagamento.url);
     } catch {
       setAviso({ texto: "Não conseguimos registrar sua reserva. Confira sua internet e tente de novo." });
       setEnviando(false);
@@ -164,8 +183,10 @@ export default function Resumo() {
           {enviando ? (
             <>
               <span className="mr-2 size-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />
-              Abrindo pagamento...
+              {nadaAPagar ? "Confirmando..." : "Abrindo pagamento..."}
             </>
+          ) : nadaAPagar ? (
+            "Confirmar reserva"
           ) : (
             `${escolhida.opcao === "sinal" ? "Pagar sinal de" : "Pagar"} ${moeda(escolhida.centavos)}`
           )}
@@ -233,7 +254,8 @@ export default function Resumo() {
             <>
               <div className="mt-1 flex justify-between text-sm text-neutral-600">
                 <span>
-                  Cupom {cupom.codigo} (−{cupom.percentual}%)
+                  Cupom {cupom.codigo}
+                  {cupom.percentual != null ? ` (−${cupom.percentual}%)` : ""}
                 </span>
                 <span>−{moeda(descontoCentavos)}</span>
               </div>
@@ -258,7 +280,7 @@ export default function Resumo() {
                 </span>
               )}
               <span className={cupom.mensagem ? "text-neutral-600" : undefined}>
-                <span className="font-semibold">{cupom.codigo}</span> aplicado: {cupom.percentual}% de desconto no valor
+                <span className="font-semibold">{cupom.codigo}</span> aplicado: {descricaoDoCupom(cupom)} no valor
                 final
               </span>
             </span>
@@ -298,54 +320,65 @@ export default function Resumo() {
         {erroCupom && <p className="mt-2 px-1 text-sm text-red-700">{erroCupom}</p>}
       </section>
 
-      <section className="mt-6">
-        <h2 className="mb-3 font-semibold">Quanto você quer pagar agora?</h2>
-        <div role="radiogroup" aria-label="Quanto pagar agora" className="space-y-2">
-          {opcoes.map((o) => {
-            const ativa = o.opcao === escolhida.opcao;
-            return (
-              <button
-                key={o.opcao}
-                type="button"
-                role="radio"
-                aria-checked={ativa}
-                onClick={() => setOpcao(o.opcao)}
-                className={`${classeToque} flex w-full items-center gap-3 rounded-2xl p-4 text-left ${
-                  ativa ? "border-2 border-neutral-900 shadow-sm" : "border border-neutral-200 px-[17px] py-[17px]"
-                }`}
-              >
-                <span
-                  className={`flex size-5 shrink-0 items-center justify-center rounded-full border-2 ${ativa ? "border-neutral-900" : "border-neutral-300"}`}
-                >
-                  {ativa && <span className="size-2.5 rounded-full bg-neutral-900" />}
-                </span>
-                <span className="flex-1">
-                  <span className="block font-semibold">{nomesOpcoes[o.opcao]}</span>
-                  {o.opcao === "sinal" && (
-                    <span className="block text-xs text-neutral-500">
-                      {campanha.sinalPercentual}% do pedido, com mínimo de {moeda(campanha.sinalMinimoCentavos)}
+      {nadaAPagar ? (
+        <section className="mt-6 animate-entrar rounded-2xl bg-neutral-50 p-4 text-sm">
+          <h2 className="font-semibold text-neutral-900">Nada a pagar</h2>
+          <p className="mt-1 text-neutral-600">
+            O cupom cobre o pedido inteiro. É só confirmar a reserva, sem passar pelo pagamento.
+          </p>
+        </section>
+      ) : (
+        <>
+          <section className="mt-6">
+            <h2 className="mb-3 font-semibold">Quanto você quer pagar agora?</h2>
+            <div role="radiogroup" aria-label="Quanto pagar agora" className="space-y-2">
+              {opcoes.map((o) => {
+                const ativa = o.opcao === escolhida.opcao;
+                return (
+                  <button
+                    key={o.opcao}
+                    type="button"
+                    role="radio"
+                    aria-checked={ativa}
+                    onClick={() => setOpcao(o.opcao)}
+                    className={`${classeToque} flex w-full items-center gap-3 rounded-2xl p-4 text-left ${
+                      ativa ? "border-2 border-neutral-900 shadow-sm" : "border border-neutral-200 px-[17px] py-[17px]"
+                    }`}
+                  >
+                    <span
+                      className={`flex size-5 shrink-0 items-center justify-center rounded-full border-2 ${ativa ? "border-neutral-900" : "border-neutral-300"}`}
+                    >
+                      {ativa && <span className="size-2.5 rounded-full bg-neutral-900" />}
                     </span>
-                  )}
-                </span>
-                <span className={`text-lg ${ativa ? "font-black" : "font-semibold text-neutral-600"}`}>{moeda(o.centavos)}</span>
-              </button>
-            );
-          })}
-        </div>
-        <div className="mt-3 flex justify-between px-1 text-sm text-neutral-600">
-          <span>Restante a pagar {retirada ? "na retirada" : "na entrega"}</span>
-          <span className="font-medium text-neutral-900">{restanteCentavos > 0 ? moeda(restanteCentavos) : "Nada"}</span>
-        </div>
-      </section>
+                    <span className="flex-1">
+                      <span className="block font-semibold">{nomesOpcoes[o.opcao]}</span>
+                      {o.opcao === "sinal" && (
+                        <span className="block text-xs text-neutral-500">
+                          {campanha.sinalPercentual}% do pedido, com mínimo de {moeda(campanha.sinalMinimoCentavos)}
+                        </span>
+                      )}
+                    </span>
+                    <span className={`text-lg ${ativa ? "font-black" : "font-semibold text-neutral-600"}`}>{moeda(o.centavos)}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-3 flex justify-between px-1 text-sm text-neutral-600">
+              <span>Restante a pagar {retirada ? "na retirada" : "na entrega"}</span>
+              <span className="font-medium text-neutral-900">{restanteCentavos > 0 ? moeda(restanteCentavos) : "Nada"}</span>
+            </div>
+          </section>
 
-      <section className="mt-6 space-y-2 px-1 text-sm text-neutral-600">
-        <h2 className="font-semibold text-neutral-900">Formas de pagamento</h2>
-        <p>Pix ou cartão de crédito, na página segura do Mercado Pago.</p>
-        <p>
-          O sinal garante a sua reserva. Se precisar desistir, o sinal não é devolvido; o que você pagou além dele, a
-          gente devolve.
-        </p>
-      </section>
+          <section className="mt-6 space-y-2 px-1 text-sm text-neutral-600">
+            <h2 className="font-semibold text-neutral-900">Formas de pagamento</h2>
+            <p>Pix ou cartão de crédito, na página segura do Mercado Pago.</p>
+            <p>
+              O sinal garante a sua reserva. Se precisar desistir, o sinal não é devolvido; o que você pagou além dele, a
+              gente devolve.
+            </p>
+          </section>
+        </>
+      )}
     </Tela>
   );
 }

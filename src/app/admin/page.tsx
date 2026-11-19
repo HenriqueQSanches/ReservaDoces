@@ -13,7 +13,8 @@ import type { RespostaConferir } from "@/app/api/admin/pedidos/[numero]/conferir
 import type { SituacaoData } from "@/lib/datas";
 import type { LimiteComUso } from "@/lib/vagas";
 import { PainelLimites, type MudancasDias } from "./PainelLimites";
-import { PainelCupons } from "./PainelCupons";
+import { PainelCupons, type MudancaCupom, type NovoCupom } from "./PainelCupons";
+import { AvisoNovidade } from "./AvisoNovidade";
 import type { CupomAdmin } from "@/app/api/admin/cupons/route";
 
 const rotulos: Record<string, { texto: string; cor: string }> = {
@@ -187,12 +188,12 @@ export default function Painel() {
       .reduce((s, i) => s + i.quantidade, 0);
 
   // Devolve a mensagem de erro, ou null se deu certo
-  async function criarCupom(codigo: string, percentual: number, mensagem: string) {
+  async function criarCupom(novo: NovoCupom) {
     setOcupado("novo-cupom");
     const r = await fetch("/api/admin/cupons", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ codigo, percentual, mensagem }),
+      body: JSON.stringify(novo),
     });
     await carregar();
     setOcupado(null);
@@ -200,7 +201,7 @@ export default function Painel() {
     return r.status === 409 ? "Já existe um cupom com esse código." : "Não foi possível criar o cupom. Tente de novo.";
   }
 
-  async function mudarCupom(codigo: string, dados: { ativo?: boolean; percentual?: number; mensagem?: string | null }) {
+  async function mudarCupom(codigo: string, dados: MudancaCupom) {
     if (dados.ativo === false && !window.confirm(`Desligar o cupom ${codigo}? Quem ainda não pagou não consegue mais usar.`)) return;
     setOcupado(codigo);
     const r = await fetch(`/api/admin/cupons/${codigo}`, {
@@ -244,6 +245,7 @@ export default function Painel() {
 
   return (
     <div className="mx-auto min-h-dvh w-full max-w-3xl px-4 pt-6 pb-12">
+      <AvisoNovidade verCupons={() => setAba("cupons")} />
       <header className="flex items-center justify-between gap-4">
         <div className="w-12">
           <Logo variante="monograma" />
