@@ -15,6 +15,7 @@ import type { LimiteComUso } from "@/lib/vagas";
 import { PainelLimites, type MudancasDias } from "./PainelLimites";
 import { PainelCupons, type MudancaCupom, type NovoCupom } from "./PainelCupons";
 import { AvisoNovidade } from "./AvisoNovidade";
+import { dataHora, textoResumo } from "@/lib/resumoPedido";
 import type { CupomAdmin } from "@/app/api/admin/cupons/route";
 
 const rotulos: Record<string, { texto: string; cor: string }> = {
@@ -373,6 +374,11 @@ export default function Painel() {
                     {p.desconto_centavos > 0 ? ` · cupom −${moeda(p.desconto_centavos)}` : ""} ·{" "}
                     {p.pago_centavos != null ? "pago" : "sinal"} {moeda(pagoDoPedido(p))} · falta {moeda(restante)}
                   </p>
+                  {/* Para bater com o extrato (Luiz, 19/11/2026) */}
+                  <p className="mt-1 text-xs text-neutral-500">
+                    Pedido em {dataHora(p.criado_em)}
+                    {p.pago_em ? ` · Pago em ${dataHora(p.pago_em)}` : ""}
+                  </p>
 
                   <div className="mt-3 flex flex-wrap gap-2">
                     <a
@@ -383,6 +389,17 @@ export default function Painel() {
                     >
                       WhatsApp {p.whatsapp}
                     </a>
+                    {/* Abre o WhatsApp da cliente com o resumo pronto; o Luiz só aperta enviar */}
+                    {(p.status === "pago" || p.status === "entregue") && (
+                      <a
+                        href={linkWhatsapp(`55${somenteDigitos(p.whatsapp)}`, textoResumo(p))}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={`${classeToque} rounded-lg border border-neutral-300 px-3 py-2 text-sm font-medium`}
+                      >
+                        Enviar resumo
+                      </a>
+                    )}
                     {p.status === "pago" && (
                       <button
                         type="button"

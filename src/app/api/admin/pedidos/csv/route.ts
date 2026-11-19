@@ -34,6 +34,8 @@ export async function GET() {
     "Pago (R$)",
     "Restante (R$)",
     "Criado em",
+    // Para bater com o extrato (Luiz, 19/11/2026)
+    "Pago em",
   ];
   const linhas = pedidos.map((p) => [
     p.numero,
@@ -55,6 +57,7 @@ export async function GET() {
     p.pago_centavos != null ? reais(p.pago_centavos) : "",
     reais(faltaDoPedido(p)),
     new Date(p.criado_em).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" }),
+    p.pago_em ? new Date(p.pago_em).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" }) : "",
   ]);
 
   // BOM no início para o Excel reconhecer os acentos
