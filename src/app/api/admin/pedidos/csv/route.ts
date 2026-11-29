@@ -2,6 +2,8 @@ import { produtos } from "@/config/campanha";
 import { exigirAdmin } from "@/lib/admin";
 import { listarPedidos } from "@/lib/pedidosAdmin";
 import { faltaDoPedido } from "@/lib/valores";
+import { nomeOrigem } from "@/lib/origem";
+import { bancoDeDados } from "@/lib/supabase";
 
 // Planilha dos pedidos, separada por ponto e vírgula (abre direto no Excel em português)
 export async function GET() {
@@ -9,6 +11,7 @@ export async function GET() {
   if ("erro" in acesso) return acesso.erro;
 
   const pedidos = await listarPedidos();
+  const { data: origens } = await bancoDeDados().from("origens").select("slug, nome");
   const nomeProduto = (id: string) => produtos.find((p) => p.id === id)?.nome ?? id;
   const reais = (c: number) => (c / 100).toFixed(2).replace(".", ",");
   const celula = (v: unknown) => {
@@ -36,6 +39,8 @@ export async function GET() {
     "Criado em",
     // Para bater com o extrato (Luiz, 19/11/2026)
     "Pago em",
+    // De onde a cliente veio (Luiz, 27/11/2026)
+    "Origem",
   ];
   const linhas = pedidos.map((p) => [
     p.numero,
@@ -58,6 +63,7 @@ export async function GET() {
     reais(faltaDoPedido(p)),
     new Date(p.criado_em).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" }),
     p.pago_em ? new Date(p.pago_em).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" }) : "",
+    nomeOrigem(p.origem, p.origem_certa, origens ?? []),
   ]);
 
   // BOM no início para o Excel reconhecer os acentos

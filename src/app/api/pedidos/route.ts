@@ -7,6 +7,11 @@ import { bancoDeDados } from "@/lib/supabase";
 const esquemaPedido = z.object({
   itens: z.record(z.string(), z.number().int().min(1).max(100)),
   dados: esquemaDados,
+  // De onde a cliente veio (link especial ou palpite); opcional para não travar navegador antigo em cache
+  origem: z
+    .object({ valor: z.string().regex(/^[a-z0-9-]{1,40}$/), certa: z.boolean() })
+    .optional()
+    .catch(undefined),
 });
 
 export type RespostaCriarPedido =
@@ -56,6 +61,16 @@ export async function POST(request: Request) {
     return data.motivo === "sem_vaga"
       ? resposta({ ok: false, motivo: "sem_vaga", grupo: data.grupo, restante: data.restante }, 409)
       : resposta({ ok: false, motivo: "dados_invalidos" }, 400);
+  }
+
+  // Origem gravada à parte: se falhar, o pedido segue normal (só fica sem origem)
+  const origem = corpo.data.origem;
+  if (origem) {
+    const { error: erroOrigem } = await bancoDeDados()
+      .from("pedidos")
+      .update({ origem: origem.valor, origem_certa: origem.certa })
+      .eq("numero", data.numero);
+    if (erroOrigem) console.error("gravar origem", erroOrigem);
   }
 
   return resposta({ ok: true, numero: data.numero }, 201);

@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Geist } from "next/font/google";
 import { ReservaProvider } from "@/lib/reserva";
+import { CapturaOrigem } from "@/components/CapturaOrigem";
 import "./globals.css";
 
 const geist = Geist({
@@ -33,6 +34,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="pt-BR" className={`${geist.variable} h-full antialiased`}>
       <body className="min-h-full bg-white text-neutral-900">
+        <CapturaOrigem />
         <ReservaProvider>{children}</ReservaProvider>
       </body>
     </html>

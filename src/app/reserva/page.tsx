@@ -21,6 +21,7 @@ import { Tela, classeBotaoAcao, classeToque } from "@/components/Tela";
 import { useReserva } from "@/lib/reserva";
 import { dataCurta, moeda } from "@/lib/formatar";
 import { formatarWhatsapp } from "@/lib/textoWhatsapp";
+import { origemDoPedido } from "@/lib/origem";
 import type { RespostaCriarPedido } from "@/app/api/pedidos/route";
 import type { RespostaPagamento } from "@/app/api/pedidos/[numero]/pagamento/route";
 import type { RespostaCupom } from "@/app/api/cupons/route";
@@ -104,7 +105,7 @@ export default function Resumo() {
         const r = await fetch("/api/pedidos", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ itens, dados }),
+          body: JSON.stringify({ itens, dados, origem: origemDoPedido() }),
         });
         const resposta: RespostaCriarPedido = await r.json();
 

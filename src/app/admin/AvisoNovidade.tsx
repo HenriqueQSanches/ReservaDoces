@@ -10,6 +10,26 @@ type Novidade = { chave: string; titulo: string; texto: ReactNode };
 
 const NOVIDADES: Novidade[] = [
   {
+    chave: "painel-aviso-origens-2026-11",
+    titulo: "De onde vêm os clientes",
+    texto: (
+      <>
+        <p>
+          O painel ganhou a aba <strong>Origens</strong>. Nela tem um link do site para cada lugar: bio do Instagram,
+          stories, WhatsApp, panfleto. Todos abrem o mesmo site; só muda o final do endereço.
+        </p>
+        <p>
+          Mande o link certo em cada lugar e a aba mostra <strong>quantas vezes cada um foi aberto</strong>, quantas
+          reservas trouxe e quanto vendeu. Dá para criar link novo, um para cada parceiro, por exemplo.
+        </p>
+        <p>
+          Cada pedido também mostra <strong>de onde a cliente veio</strong>. Só vale para quem entrar pelos links
+          novos: os pedidos de antes ficam como &quot;não informada&quot;.
+        </p>
+      </>
+    ),
+  },
+  {
     chave: "painel-aviso-resumo-e-datas-2026-11",
     titulo: "Resumo no WhatsApp e datas do pedido",
     texto: (
@@ -59,13 +79,15 @@ const assinar = (avisar: () => void) => {
   return () => window.removeEventListener("storage", avisar);
 };
 
-export function AvisoNovidade({ verCupons }: { verCupons: () => void }) {
+export function AvisoNovidade({ verCupons, verOrigens }: { verCupons: () => void; verOrigens: () => void }) {
   // No servidor conta como tudo visto, para o aviso só aparecer depois de abrir no navegador
   const chaves = useSyncExternalStore(assinar, naoVistas, () => "");
   const [fechado, setFechado] = useState(false);
   const pendentes = NOVIDADES.filter((n) => chaves.split(",").includes(n.chave));
   if (fechado || pendentes.length === 0) return null;
-  const temCupom = pendentes.some((n) => n.chave === "painel-aviso-cupom-valor-2026-11");
+  // Botão de atalho: leva para a aba da novidade mais recente que tem aba própria
+  const temOrigens = pendentes.some((n) => n.chave === "painel-aviso-origens-2026-11");
+  const temCupom = !temOrigens && pendentes.some((n) => n.chave === "painel-aviso-cupom-valor-2026-11");
 
   function fechar() {
     try {
@@ -92,6 +114,18 @@ export function AvisoNovidade({ verCupons }: { verCupons: () => void }) {
           </section>
         ))}
         <div className="mt-5 flex gap-2">
+          {temOrigens && (
+            <button
+              type="button"
+              onClick={() => {
+                fechar();
+                verOrigens();
+              }}
+              className={`${classeToque} h-11 flex-1 rounded-xl border border-neutral-300 text-sm font-medium`}
+            >
+              Ver origens
+            </button>
+          )}
           {temCupom && (
             <button
               type="button"

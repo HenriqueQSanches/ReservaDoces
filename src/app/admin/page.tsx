@@ -17,6 +17,9 @@ import { PainelCupons, type MudancaCupom, type NovoCupom } from "./PainelCupons"
 import { AvisoNovidade } from "./AvisoNovidade";
 import { dataHora, textoResumo } from "@/lib/resumoPedido";
 import type { CupomAdmin } from "@/app/api/admin/cupons/route";
+import type { OrigemAdmin } from "@/app/api/admin/origens/route";
+import { PainelOrigens, chaveOrigem } from "./PainelOrigens";
+import { nomeOrigem } from "@/lib/origem";
 
 const rotulos: Record<string, { texto: string; cor: string }> = {
   pago: { texto: "Pago", cor: "bg-green-100 text-green-800" },
@@ -47,7 +50,12 @@ export default function Painel() {
   const router = useRouter();
   const [pedidos, setPedidos] = useState<PedidoAdmin[] | null>(null);
   const [limites, setLimites] = useState<LimiteComUso[] | null>(null);
-  const [aba, setAba] = useState<"pedidos" | "padaria" | "datas" | "limites" | "cupons">("pedidos");
+  const [aba, setAba] = useState<"pedidos" | "padaria" | "datas" | "limites" | "cupons" | "origens">("pedidos");
+  const [origens, setOrigens] = useState<OrigemAdmin[] | null>(null);
+  // Quantas vezes cada link especial foi aberto
+  const [cliques, setCliques] = useState<Record<string, number>>({});
+  // Filtro por origem na aba Pedidos (null = todas)
+  const [filtroOrigem, setFiltroOrigem] = useState<string | null>(null);
   const [cupons, setCupons] = useState<CupomAdmin[] | null>(null);
   const [datas, setDatas] = useState<{ datas: SituacaoData[]; antecedenciaDias: number } | null>(null);
   const [filtro, setFiltro] = useState<(typeof filtros)[number]["id"]>("pago");
@@ -68,6 +76,13 @@ export default function Painel() {
     fetch("/api/admin/cupons", { cache: "no-store" })
       .then((d) => (d.ok ? d.json() : null))
       .then((d) => d && setCupons(d.cupons));
+    fetch("/api/admin/origens", { cache: "no-store" })
+      .then((d) => (d.ok ? d.json() : null))
+      .then((d) => {
+        if (!d) return;
+        setOrigens(d.origens);
+        setCliques(d.cliques ?? {});
+      });
   }, [router]);
 
   async function mudarData(data: string, acao: "abrir" | "fechar" | "automatico") {
@@ -151,9 +166,40 @@ export default function Painel() {
         p.nome.toLowerCase().includes(termo) ||
         p.numero.toLowerCase().includes(termo) ||
         somenteDigitos(p.whatsapp).includes(somenteDigitos(termo) || "\u0000");
-      return passaFiltro && passaBusca;
+      const passaOrigem = !filtroOrigem || chaveOrigem(p) === filtroOrigem;
+      return passaFiltro && passaBusca && passaOrigem;
     });
-  }, [pedidos, filtro, busca]);
+  }, [pedidos, filtro, busca, filtroOrigem]);
+
+  // Origens que aparecem nos pedidos, para o filtro (cada uma com o nome que o Luiz deu ao link)
+  const opcoesOrigem = useMemo(() => {
+    const mapa = new Map<string, string>();
+    for (const p of pedidos ?? []) mapa.set(chaveOrigem(p), nomeOrigem(p.origem, p.origem_certa, origens ?? []));
+    return [...mapa.entries()].sort(([, a], [, b]) => a.localeCompare(b, "pt-BR"));
+  }, [pedidos, origens]);
+
+  // Devolve a mensagem de erro, ou null se deu certo
+  async function criarOrigem(nome: string) {
+    setOcupado("nova-origem");
+    const r = await fetch("/api/admin/origens", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ nome }),
+    });
+    await carregar();
+    setOcupado(null);
+    if (r.ok) return null;
+    return r.status === 409 ? "Já existe um link com esse nome. Escolha outro." : "Não foi possível criar o link. Tente de novo.";
+  }
+
+  async function apagarOrigem(slug: string) {
+    if (!window.confirm("Tirar esse link da lista? Quem já tem o link continua chegando, e os pedidos continuam com a origem.")) return;
+    setOcupado(slug);
+    const r = await fetch(`/api/admin/origens?slug=${slug}`, { method: "DELETE" });
+    if (!r.ok) window.alert("Não foi possível tirar o link. Atualize a página e tente de novo.");
+    await carregar();
+    setOcupado(null);
+  }
 
   // Para a padaria: unidades por data e produto, só de pedidos pagos ou entregues
   const padaria = useMemo(() => {
@@ -246,7 +292,7 @@ export default function Painel() {
 
   return (
     <div className="mx-auto min-h-dvh w-full max-w-3xl px-4 pt-6 pb-12">
-      <AvisoNovidade verCupons={() => setAba("cupons")} />
+      <AvisoNovidade verCupons={() => setAba("cupons")} verOrigens={() => setAba("origens")} />
       <header className="flex items-center justify-between gap-4">
         <div className="w-12">
           <Logo variante="monograma" />
@@ -280,13 +326,14 @@ export default function Painel() {
             ["datas", "Datas"],
             ["limites", "Limites"],
             ["cupons", "Cupons"],
+            ["origens", "Origens"],
           ] as const
         ).map(([a, texto]) => (
           <button
             key={a}
             type="button"
             onClick={() => setAba(a)}
-            className={`flex-1 rounded-lg py-2 transition ${aba === a ? "bg-white shadow-sm" : "text-neutral-500"}`}
+            className={`flex-1 rounded-lg px-0.5 py-2 transition ${aba === a ? "bg-white shadow-sm" : "text-neutral-500"}`}
           >
             {texto}
           </button>
@@ -326,6 +373,19 @@ export default function Painel() {
             </a>
           </div>
 
+          <select
+            value={filtroOrigem ?? ""}
+            onChange={(e) => setFiltroOrigem(e.target.value || null)}
+            className="mt-2 h-11 w-full rounded-xl border border-neutral-300 bg-white px-3 text-sm outline-none focus:border-neutral-900"
+          >
+            <option value="">De qualquer origem</option>
+            {opcoesOrigem.map(([chave, nome]) => (
+              <option key={chave} value={chave}>
+                Veio de: {nome}
+              </option>
+            ))}
+          </select>
+
           {visiveis.length === 0 && <p className="mt-10 text-center text-sm text-neutral-500">Nenhum pedido aqui.</p>}
 
           <ul className="mt-4 space-y-3">
@@ -343,6 +403,9 @@ export default function Painel() {
                         <p className="mt-1 inline-block rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900">
                           Cupom {p.cupom_codigo} · −{moeda(p.desconto_centavos)}
                         </p>
+                      )}
+                      {p.origem && (
+                        <p className="mt-1 text-xs text-neutral-500">Veio de: {nomeOrigem(p.origem, p.origem_certa, origens ?? [])}</p>
                       )}
                     </div>
                     <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-medium ${rotulo.cor}`}>
@@ -526,6 +589,22 @@ export default function Painel() {
 
       {aba === "cupons" && cupons && (
         <PainelCupons cupons={cupons} pedidos={pedidos} ocupado={ocupado} criar={criarCupom} mudar={mudarCupom} />
+      )}
+
+      {aba === "origens" && origens && (
+        <PainelOrigens
+          origens={origens}
+          cliques={cliques}
+          pedidos={pedidos}
+          ocupado={ocupado}
+          criar={criarOrigem}
+          apagar={apagarOrigem}
+          verPedidos={(chave) => {
+            setFiltroOrigem(chave);
+            setFiltro("todos");
+            setAba("pedidos");
+          }}
+        />
       )}
 
       {aba === "limites" && limites && (
